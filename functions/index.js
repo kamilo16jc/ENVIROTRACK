@@ -557,6 +557,10 @@ const safeFileName = (n) => {
   return s.length > 0 && s.length <= 180 && !/[\\/:*?"<>|\u0000-\u001f]/.test(s) && !s.includes("..");
 };
 
+// Lab forms reach the flow one at a time, a minute apart (see labqueue.js).
+const labQueue = require("./labqueue")({ db, FieldValue, REGION, flowUrl: (op) => process.env[FLOW_ENV[op]] });
+exports.labQueueRun = labQueue.labQueueRun;
+
 exports.spProxy = onCall({ region: REGION, cors: true }, async (request) => {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "You must sign in.");
@@ -648,6 +652,13 @@ exports.spProxy = onCall({ region: REGION, cors: true }, async (request) => {
       collectionDate: str(body.collectionDate, 20), submittedByEmail: email, submittedByName: body.submittedByName,
       submittedAt: body.submittedAt, _by: email, _at: FieldValue.serverTimestamp(), _src: "server",
     });
+    // Another form left less than a minute ago (or some are waiting): this one waits its turn.
+    const turn = await labQueue.sendNowOrQueue({ op, payload: JSON.stringify(body), fileName: str(body.fileName),
+      subId: subRef.id, lockId: lockRef.id, by: email, sendToLab: !!body.sendToLab });
+    if (!turn.now) {
+      await subRef.update({ status: body.sendToLab ? "Sent to lab (queued)" : "Generated (queued)" });
+      return { queued: true, position: turn.position, waitSec: turn.waitSec };
+    }
   }
   // A failed run is undone: the log entry goes and it may be retried at once.
   const undo = () => Promise.all([

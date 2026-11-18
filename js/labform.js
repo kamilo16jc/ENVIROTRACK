@@ -147,7 +147,7 @@ async function _submitLabForm(planta, fecha, tests, sendToLab, btn) {
     toast(sendToLab ? 'Sending to lab…' : 'Filling lab form…', 'info');
     const res = await _spPost('labform', body);
     if (res && res.duplicate) { toast('This form was just submitted — it was not sent again', 'info'); return; }
-    toast(sendToLab ? 'Lab form sent to the laboratory' : 'Lab form filled and archived', 'success');
+    toast(res && res.queued ? _labQueuedMsg(res, sendToLab) : (sendToLab ? 'Lab form sent to the laboratory' : 'Lab form filled and archived'), 'success');
     if (btn) btn.classList.add('done');   // turn the icon green
     if (typeof refreshSubmissions === 'function') refreshSubmissions();
   } catch (e) {
@@ -215,7 +215,7 @@ async function _submitRetestLabForm(retestId, sendToLab, opts) {
     if (typeof _retestSending !== 'undefined') _retestSending.delete(retestId);
     if (!opts.silent) {
       if (typeof loadRetests === 'function') loadRetests();
-      toast(sendToLab ? 'Retest form sent to the laboratory' : 'Retest form filled and archived', 'success');
+      toast(res && res.queued ? _labQueuedMsg(res, sendToLab) : (sendToLab ? 'Retest form sent to the laboratory' : 'Retest form filled and archived'), 'success');
       if (typeof refreshSubmissions === 'function') refreshSubmissions();
     }
   } catch (e) {
@@ -224,6 +224,14 @@ async function _submitRetestLabForm(retestId, sendToLab, opts) {
     if (!opts.silent) { if (typeof loadRetests === 'function') loadRetests(); toast('Could not generate the retest lab form', 'error'); }
     else throw e;
   }
+}
+
+// The server sends lab forms a minute apart (functions/labqueue.js): when another
+// one left less than a minute ago, this one waits in line and goes by itself.
+function _labQueuedMsg(res, sendToLab) {
+  const min = Math.max(1, Math.round((res.waitSec || 60) / 60));
+  return (sendToLab ? 'In line: it goes to the laboratory' : 'In line: it is filled and archived') +
+         ' in about ' + min + ' min' + (res.position > 1 ? ' (' + res.position + ' forms waiting)' : '') + '. You can close the app.';
 }
 
 // Submission metadata added to the labform payload. The spProxy function logs

@@ -44,8 +44,14 @@ function loadSubmissions() {
   }
 
   tbody.innerHTML = rows.map(r => {
-    const isSent = r.status === 'Sent to lab';
-    const badge = isSent
+    const st = r.status || '';
+    const isSent = st === 'Sent to lab' || st === 'Sent to lab (queued)';
+    // In line for the flow (forms go a minute apart) or given up after 5 tries.
+    const badge = /failed/i.test(st)
+      ? '<span class="badge badge-red">' + esc(st) + '</span>'
+      : /queued/i.test(st)
+      ? '<span class="badge badge-yellow" title="Forms go to the laboratory one at a time, a minute apart. This one is waiting its turn.">In line' + (/sent/i.test(st) ? ' for the lab' : '') + '</span>'
+      : isSent
       ? '<span class="badge badge-green"><svg class="ln ico-inline" width="11" height="11" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22 11 13 2 9 22 2z"/></svg>Sent to lab</span>'
       : '<span class="badge badge-gray"><svg class="ln ico-inline" width="11" height="11" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>Generated</span>';
     // Vector-sampling forms are logged as type Retest with retestNum "V<n>".
