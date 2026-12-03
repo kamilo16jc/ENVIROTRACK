@@ -641,12 +641,24 @@ function monthlyEmailBodyHtml(r) {
 // PRIMARY monthly action: generate last month's PDF and EMAIL it straight to QA
 // via a tiny 2-action HTTP flow (no SharePoint file fetching). Also archives a
 // copy to SharePoint best-effort.
+// Every step is inside the try: before, a failure while building the PDF ended the
+// click silently (no message, nothing reached the server). Now the button is busy
+// while it works and any failure says at which step and why.
+let _monthlyBusy = false;
 async function emailMonthlyReport() {
+  if (_monthlyBusy) { toast('The monthly report is already on its way…','info'); return; }
   if (typeof canEditRecords === 'function' && !canEditRecords()) { toast('Administrators only','error'); return; }
-  const r = await _buildPrevMonthReport();
-  if (!r) { toast('No data recorded for last month — nothing to send','error'); return; }
-  const b64 = r.doc.output('datauristring').split('base64,')[1];
+  const btn = document.getElementById('btnSaveMonthly');
+  _monthlyBusy = true; if (btn) btn.disabled = true;
+  let step = 'building the PDF';
   try {
+    toast('Preparing last month\'s report…','info');
+    const r = await _buildPrevMonthReport();
+    if (!r) { toast('No data recorded for last month — nothing to send','error'); return; }
+    step = 'reading the PDF';
+    const b64 = r.doc.output('datauristring').split('base64,')[1];
+    if (!b64) throw new Error('the PDF came out empty');
+    step = 'sending it to the e-mail flow';
     toast('Sending monthly report to QA…','info');
     await _spPost('emailmonthly', {
       fileName: r.fileName + '.pdf',
@@ -657,8 +669,11 @@ async function emailMonthlyReport() {
     toast('Monthly report for ' + r.monthLabel + ' sent to QA','success');
     syncSafe(() => savePdfToSharePoint(r.archiveName, r.doc), 'archive monthly'); // best-effort archive (Auto Organize files it)
   } catch (e) {
-    console.error('[monthly] email failed:', e);
-    toast('Could not send monthly report — check your connection','error');
+    console.error('[monthly] failed while ' + step + ':', e);
+    const why = String((e && e.message) || e || 'unknown error').replace(/^mfa-required:\s*/, '').slice(0, 160);
+    toast('Monthly report NOT sent — failed while ' + step + ': ' + why, 'error');
+  } finally {
+    _monthlyBusy = false; if (btn) btn.disabled = false;
   }
 }
 

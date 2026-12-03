@@ -76,7 +76,10 @@ function toast(msg, type='info') {
   t.innerHTML = '<span class="toast-ico">' + (TOAST_ICONS[type] || TOAST_ICONS.info) +
                 '</span><span>' + esc(clean) + '</span>';
   t.className = 'toast ' + type + ' show';
-  setTimeout(() => t.classList.remove('show'), 3500);
+  // A new message restarts the timer (an older one no longer hides it early);
+  // errors stay longer so they can be read.
+  clearTimeout(t._hideTimer);
+  t._hideTimer = setTimeout(() => t.classList.remove('show'), type === 'error' ? 8000 : 3500);
 }
 
 // ═══════════════════════════════════════════════
