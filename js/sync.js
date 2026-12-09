@@ -40,20 +40,39 @@ const _fromSP = it => {
   if (typeof r.failedPathogens === 'string') r.failedPathogens = r.failedPathogens ? r.failedPathogens.split(',').map(x => x.trim()).filter(Boolean) : [];
   return r;
 };
+// 2026-12-09: a work PC that still had October changes queued sent them up
+// TWICE as new tests (20 copies of the 1945 tests of Oct 7). The old ids never
+// match the Firestore ids, so the check by id let them through. Now:
+//  · a test is "the same" by building + date + sample + retest (not by id);
+//  · an old update only touches the test it was meant for (same content);
+//  · the queue is taken off the device BEFORE it is replayed, so a second
+//    tab or a second sign-in cannot replay it again (a copy stays in
+//    cap_outbox_replayed for checking).
 let _drainBusy = false;
+const _sameTest = (a, b) => a && b && String(a.fecha) === String(b.fecha) && String(a.planta) === String(b.planta)
+  && String(a.sample) === String(b.sample) && String(a.retestNum || '') === String(b.retestNum || '');
 async function drainOldOutbox() {
   if (_drainBusy || !FS_PRIMARY()) return;
   const q = getOutbox(); if (!q.length) return;
   _drainBusy = true;
+  localStorage.removeItem(OUTBOX_KEY);
+  try { localStorage.setItem('cap_outbox_replayed', JSON.stringify({ at: new Date().toISOString(), entries: q })); } catch (e) {}
   try {
     const left = [];
     for (const entry of q) {
       try {
-        const items = ((entry.body && entry.body.items) || []).map(_fromSP);
+        const items = ((entry.body && entry.body.items) || []).map(_fromSP)
+          .map(r => { if (r.sample !== undefined) r.sample = _outNum(r.sample); if (r.zone !== undefined) r.zone = _outNum(r.zone); return r; });
         if (entry.op === 'recordsWrite') {
-          await fsCreateRecords(items.filter(r => !GH().some(h => String(h.id) === String(r.id))).map(r => Object.assign(r, { id: _outNum(r.id), sample: _outNum(r.sample), zone: _outNum(r.zone) })));
+          const fresh = items.filter(r => !GH().some(h => _sameTest(h, r)))
+            .filter((r, i, a) => a.findIndex(x => _sameTest(x, r)) === i)
+            .map(r => Object.assign(r, { id: _outNum(r.id) }));
+          if (fresh.length) await fsCreateRecords(fresh);
         } else if (entry.op === 'recordsUpdate') {
-          for (const u of items) { const cur = GH().find(h => String(h.id) === String(u.id)); if (cur) await fsUpdateRecord(Object.assign({}, cur, u, { id: cur.id })); }
+          for (const u of items) {
+            const cur = GH().find(h => String(h.id) === String(u.id));
+            if (cur && _sameTest(cur, Object.assign({}, cur, u))) await fsUpdateRecord(Object.assign({}, cur, u, { id: cur.id }));
+          }
         } else if (entry.op === 'resolvedWrite') {
           await fsAddResolved(items);
         } else if (entry.op === 'masterPointsWrite' || entry.op === 'masterPointsUpdate') {
@@ -64,7 +83,7 @@ async function drainOldOutbox() {
         }   // anything else was a SharePoint-only call: nothing to save
       } catch (e) { console.warn('[outbox] could not save an old queued change', entry.op, e && e.code); left.push(entry); }
     }
-    if (left.length) localStorage.setItem(OUTBOX_KEY, JSON.stringify(left)); else localStorage.removeItem(OUTBOX_KEY);
+    if (left.length) localStorage.setItem(OUTBOX_KEY, JSON.stringify(left.concat(getOutbox())));
   } finally { _drainBusy = false; }
 }
 if (typeof fbAuth !== 'undefined') fbAuth.onAuthStateChanged(u => { if (u) setTimeout(() => drainOldOutbox().catch(() => {}), 15000); });

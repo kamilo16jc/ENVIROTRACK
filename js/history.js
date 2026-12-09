@@ -42,9 +42,10 @@ function searchHistory() {
     const _nc = (typeof changesOf === 'function') ? changesOf(h).length : 0;
     const histBtn = _nc ? '<button class="rt-btn" onclick="openRecordChanges('+h.id+')" title="Change history ('+_nc+')" style="padding:6px 8px"><svg class="ln ico-inline" width="12" height="12" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/><polyline points="12 7 12 12 15 14"/></svg></button>' : '';
     const editBtn = canEdit ? '<button class="rt-btn" onclick="openAdminEdit('+h.id+')" title="Correct record" style="padding:6px 8px"><svg class="ln ico-inline" width="12" height="12" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>' : '';
+    const delBtn = canEdit ? '<button class="rt-btn" onclick="deleteHistoryTests(['+h.id+'])" title="Delete this test" style="padding:6px 8px;color:var(--red)"><svg class="ln ico-inline" width="12" height="12" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg></button>' : '';
 
     return `<tr>
-      <td style="text-align:center">${isPending?`<input type="checkbox" class="hist-check" data-id="${h.id}" onchange="updateHistBulkBar()">`:''}</td>
+      <td style="text-align:center">${(isPending || canEdit)?`<input type="checkbox" class="hist-check" data-id="${h.id}" data-pending="${isPending?1:0}" onchange="updateHistBulkBar()">`:''}</td>
       <td style="font-size:12px;white-space:nowrap">${esc(h.fecha)}${(!h.retestNum && !h.isRetest) ? (() => {
         const g = (typeof collGapMinutes === 'function') ? collGapMinutes(h.prodStart, h.collTime) : null, late = g !== null && g < COLL_MIN_MINUTES;
         return '<div class="ct-cell' + (late ? ' late' : '') + '" onclick="openCollTime(\'' + esc(h.planta) + '\',\'' + esc(h.fecha) + '\')" title="' + (h.collTime ? 'Production start ' + esc(h.prodStart || '—') + ' · collected ' + esc(h.collTime) + (g !== null ? ' (' + fmtGap(g) + ' after start)' : '') : 'Set the collection time') + '">' +
@@ -63,7 +64,7 @@ function searchHistory() {
           ${h.resultado==='Positive'&&h.failedPathogensLabel?'<div style="font-size:10px;color:var(--red);font-weight:600;margin-top:1px">'+esc(h.failedPathogensLabel)+'</div>':''}
           ${h.labNotes?'<div style="font-size:10px;color:var(--gray-400);margin-top:1px;max-width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="'+esc(h.labNotes)+'">'+esc(h.labNotes)+'</div>':''}</td>
       <td class="center">${h.retestNum?'<span class="badge badge-red" style="font-size:10px">'+esc(h.retestNum)+'</span>':dash}</td>
-      <td><div style="display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:nowrap">${action}${histBtn}${editBtn}</div></td>
+      <td><div style="display:flex;gap:6px;align-items:center;justify-content:flex-end;flex-wrap:nowrap">${action}${histBtn}${editBtn}${delBtn}</div></td>
     </tr>`;
   }).join('');
 }
@@ -71,10 +72,14 @@ function searchHistory() {
 // ── Bulk-confirm Negative from Test History ──────────────────────
 function updateHistBulkBar() {
   const n = document.querySelectorAll('.hist-check:checked').length;
+  const np = document.querySelectorAll('.hist-check[data-pending="1"]:checked').length;
   const bar = document.getElementById('histBulkBar');
   if (bar) bar.style.display = n > 0 ? 'flex' : 'none';
   const c = document.getElementById('histBulkCount');
   if (c) c.textContent = n + ' selected';
+  // "Negative" only acts on pending tests; "Delete" is for administrators.
+  const bn = document.getElementById('histBulkNeg'); if (bn) bn.style.display = np ? '' : 'none';
+  const bd = document.getElementById('histBulkDel'); if (bd) bd.style.display = (typeof canEditRecords === 'function' && canEditRecords()) ? '' : 'none';
 }
 function toggleHistSelectAll(cb) {
   document.querySelectorAll('.hist-check').forEach(c => { c.checked = cb.checked; });
@@ -86,7 +91,7 @@ function clearHistSelection() {
   updateHistBulkBar();
 }
 function bulkMarkNegativeHistory() {
-  const ids = [...document.querySelectorAll('.hist-check:checked')].map(c => +c.dataset.id);
+  const ids = [...document.querySelectorAll('.hist-check[data-pending="1"]:checked')].map(c => +c.dataset.id);   // never touches a recorded result
   if (!ids.length) return;
   if (!confirm('Mark ' + ids.length + ' test(s) as Negative?')) return;
   const n = _markRecordsNegative(ids);
@@ -94,6 +99,49 @@ function bulkMarkNegativeHistory() {
   searchHistory();
   if (typeof loadRetests === 'function') loadRetests();
   toast(n + ' test(s) marked Negative', 'success');
+}
+
+// ── Delete tests (administrators) ─────────────────────────────────
+// SQF: nothing is erased without a trace. "Delete" VOIDS the test: it leaves
+// every screen, report, form and count, and Firestore keeps it with who, when
+// and why (the change log shows it too). The rules let only administrators do it.
+function bulkDeleteHistory() {
+  deleteHistoryTests([...document.querySelectorAll('.hist-check:checked')].map(c => +c.dataset.id));
+}
+async function deleteHistoryTests(ids) {
+  if (!(typeof canEditRecords === 'function' && canEditRecords())) { toast('Administrators only', 'error'); return; }
+  const hist = GH();
+  const recs = (ids || []).map(id => hist.find(r => r.id === id)).filter(Boolean);
+  if (!recs.length) return;
+  // A test whose retests stay would leave them without their original.
+  const orphans = recs.filter(r => hist.some(x => x.originalId === r.id && x.retestNum && !ids.includes(x.id)));
+  if (orphans.length) {
+    toast('Delete its retests first (or select them too): ' + orphans.map(r => r.planta + ' #' + r.sample + ' · ' + r.fecha).join(', '), 'error');
+    return;
+  }
+  const lines = recs.slice(0, 8).map(r => r.fecha + '  ·  ' + r.planta + '  ·  #' + r.sample + (r.retestNum ? '  ·  ' + r.retestNum : '') + '  ·  ' + r.resultado);
+  if (recs.length > 8) lines.push('… and ' + (recs.length - 8) + ' more');
+  const why = prompt('Delete ' + recs.length + ' test' + (recs.length === 1 ? '' : 's') + '?\n\n' + lines.join('\n') +
+    '\n\nThey leave the app, reports and forms. The record is kept for the audit trail.\nReason (required):', recs.length > 1 ? 'Duplicate' : '');
+  if (why === null) return;
+  const reason = why.trim().slice(0, 500);
+  if (!reason) { toast('Write the reason to delete', 'error'); return; }
+  const now = new Date().toISOString(), who = (typeof _fsWho === 'function' && _fsWho()) || (CU && CU.email) || '';
+  const upd = recs.map(r => Object.assign({}, r, { voided: true, voidReason: reason, voidedBy: who, voidedAt: now }));
+  try {
+    for (let i = 0; i < upd.length; i += 400) await fsUpdateRecords(upd.slice(i, i + 400));   // all of a batch or none
+  } catch (e) {
+    console.error('[history] delete failed', e);
+    toast('Not deleted: ' + String((e && (e.code || e.message)) || e).slice(0, 120), 'error');
+    return;
+  }
+  recs.forEach((r, i) => { if (typeof logRecordChange === 'function') logRecordChange(r, 'void', recSnap(r), recSnap(upd[i]), reason); });
+  const gone = new Set(recs.map(r => r.id));
+  SH(GH().filter(r => !gone.has(r.id)));
+  searchHistory();
+  if (typeof loadRetests === 'function') loadRetests();
+  if (typeof refreshDashboard === 'function') refreshDashboard();
+  toast(recs.length + ' test' + (recs.length === 1 ? '' : 's') + ' deleted', 'success');
 }
 
 function clearFilters() {
