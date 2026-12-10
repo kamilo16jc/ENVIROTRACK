@@ -81,6 +81,92 @@ function labPayloadRetest(rec, retestNum, kind) {
   };
 }
 
+// ── The e-mail to the lab: subject, pickup day, send time ─────
+// The server builds the e-mail body (functions/labemail.js) right before it goes;
+// the app only picks the subject, the pickup day and when to send.
+function _mdy(d) { return /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d.slice(5, 7) + '/' + d.slice(8, 10) + '/' + d.slice(0, 4) : ''; }
+function _addDays(n) { const d = new Date(); d.setDate(d.getDate() + n); return todayLocal(d); }
+function _plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+// Same default subject as the server (functions/labemail.js defaultSubject).
+function labEmailSubject(p, kind, round, pickup) {
+  const samples = [...new Set(p.rows.map(r => r.site))];
+  const pick = pickup ? ' · Pickup ' + _mdy(pickup) : '';
+  if (kind) {
+    const first = String(samples[0] || '').replace(/\s*\([^)]*\)\s*$/, '');
+    return kind + ' #' + round + ' · Caputo Cheese Bldg ' + p.building + ' · Sample ' + first + ' · ' + _mdy(p.collectionDate) + pick;
+  }
+  return 'Sample submission · Caputo Cheese Bldg ' + p.building + ' · ' + _mdy(p.collectionDate) + ' · ' +
+    _plural(samples.length, 'sample', 'samples') + ' / ' + _plural(p.rows.length, 'test', 'tests') + pick;
+}
+
+// Send dialog. o = { title, info (html), subjectFor(pickup) | null when several forms }.
+// Resolves { subject, pickupDate, sendAt (ms, 0 = now) } or null (cancelled).
+function labSendDialog(o) {
+  const $ = id => document.getElementById(id);
+  const m = $('labSendModal');
+  if (!m) return Promise.resolve(confirm(o.title + '?') ? { subject: '', pickupDate: '', sendAt: 0 } : null);
+  $('lsTitle').textContent = o.title;
+  $('lsInfo').innerHTML = o.info || '';
+  const multi = !o.subjectFor;
+  $('lsSubjectWrap').style.display = multi ? 'none' : '';
+  $('lsMultiNote').style.display = multi ? '' : 'none';
+  $('lsPickup').value = _addDays(1);
+  $('lsWhen').value = 'now';
+  $('lsDate').value = _addDays(1);
+  $('lsTime').value = '07:00';
+  let edited = false;
+  const subj = $('lsSubject');
+  const fillSubject = () => { if (!multi && !edited) subj.value = o.subjectFor($('lsPickup').value); };
+  const showWhen = () => {
+    const later = $('lsWhen').value === 'later';
+    $('lsLaterWrap').style.display = later ? 'flex' : 'none';
+    $('lsLaterNote').style.display = later ? '' : 'none';
+    $('lsOk').textContent = later ? 'Schedule' : 'Send';
+  };
+  fillSubject(); showWhen();
+  subj.oninput = () => { edited = true; };
+  $('lsPickup').onchange = fillSubject;
+  $('lsWhen').onchange = showWhen;
+  m.classList.add('open');
+  return new Promise(resolve => {
+    const done = v => { m.classList.remove('open'); $('lsOk').onclick = $('lsCancel').onclick = null; resolve(v); };
+    $('lsCancel').onclick = () => done(null);
+    $('lsOk').onclick = () => {
+      let sendAt = 0;
+      if ($('lsWhen').value === 'later') {
+        const t = new Date($('lsDate').value + 'T' + ($('lsTime').value || '07:00'));
+        if (isNaN(t) || t.getTime() < Date.now() + 2 * 60000) { toast('Pick a time at least a few minutes from now', 'error'); return; }
+        if (t.getTime() > Date.now() + 30 * 86400000) { toast('Pick a time within the next 30 days', 'error'); return; }
+        sendAt = t.getTime();
+      }
+      done({ subject: multi ? '' : subj.value.trim(), pickupDate: $('lsPickup').value || '', sendAt });
+    };
+  });
+}
+function _fmtSendAt(ms) {
+  return new Date(ms).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+// Details only the e-mail uses (collection time, who collected, the original positive).
+function labEmailInfoNormal(tests) {
+  const first = k => (tests.find(t => t[k]) || {})[k] || '';
+  const el = id => (document.getElementById(id) || {}).value || '';
+  return { collectedTime: first('collTime') || el('genCollTime'), collectedBy: first('by') || el('genCollectedBy') };
+}
+function labEmailInfoRetest(rec) {
+  const orig = rec.originalId != null ? GH().find(h => h.id === rec.originalId) : null;
+  return { collectedTime: rec.collTime || '', collectedBy: rec.by || '',
+    originalDate: orig ? orig.fecha : '', originalResult: orig && typeof labPositiveText === 'function' ? labPositiveText(orig) : '' };
+}
+function _labMailFields(mail, info) {
+  return mail ? { emailSubject: mail.subject || '', pickupDate: mail.pickupDate || '', sendAt: mail.sendAt || 0, emailInfo: info } : {};
+}
+function _labDoneMsg(res, sendToLab, what) {
+  if (res && res.scheduled) return 'Scheduled: the ' + what + ' goes to the laboratory ' + _fmtSendAt(res.sendAt) + '. You can close the app.';
+  if (res && res.queued) return _labQueuedMsg(res, sendToLab);
+  const W = what.charAt(0).toUpperCase() + what.slice(1);
+  return W + (sendToLab ? ' sent to the laboratory' : ' filled and archived');
+}
+
 // ── Who can "Send to Lab" (email is tied to Julian's config) ──
 // Who may email the lab: private/appConfig.labSenders (not in the public repo).
 function canSendToLab(email) { const l = (typeof appConfig === 'function' ? appConfig().labSenders : null) || []; return l.map(x => String(x).toLowerCase()).includes((email || '').toLowerCase()); }
@@ -106,6 +192,9 @@ function _labPrior(match) {
 // true = go ahead. Filled before and now sending = the normal path (no warning).
 function _labRepeatOK(prior, sendToLab, what) {
   if (!prior.length) return true;
+  const sched = prior.find(s => s.status === 'Scheduled');
+  if (sched) return confirm(what + ' is already SCHEDULED to go to the lab' + (sched.sendAt ? ' on ' + _fmtSendAt(Date.parse(sched.sendAt)) : '') + ' (by ' + _subWho(sched) + ').\n\n' +
+    'You can cancel it or change its time in Lab Submissions. Continue anyway?');
   const sent = prior.find(s => /sent/i.test(s.status || ''));
   if (sent) return confirm(what + ' was already SENT to the lab on ' + _subWhen(sent) + ' by ' + _subWho(sent) + '.\n\n' +
     (sendToLab ? 'Sending it again emails the laboratory a second time.' : 'Filling it again creates a duplicate file.') + ' Continue anyway?');
@@ -129,8 +218,14 @@ async function _submitLabForm(planta, fecha, tests, sendToLab, btn) {
   if (!p.rows.length) { toast('The tests have no pathogens selected', 'error'); return; }
   const prior = _labPrior(s => s.type !== 'Retest' && s.fileName === p.fileName);
   if (!_labRepeatOK(prior, sendToLab, 'The ' + p.building + ' lab form of ' + fecha)) return;
-  if (sendToLab && !prior.some(s => /sent/i.test(s.status || '')) &&
-      !confirm('Send the lab form for ' + p.building + ' to the laboratory? This will email them.')) return;
+  let mail = null;
+  if (sendToLab) {
+    const nS = new Set(p.rows.map(r => r.site)).size;
+    mail = await labSendDialog({ title: 'Send to laboratory',
+      info: '<strong>Building ' + esc(p.building) + '</strong> · collected ' + esc(_mdy(p.collectionDate)) + ' · ' + _plural(nS, 'sample', 'samples') + ' · ' + _plural(p.rows.length, 'test', 'tests'),
+      subjectFor: pk => labEmailSubject(p, '', '', pk) });
+    if (!mail) return;
+  }
 
   // Fill the lab template client-side (ExcelJS) → the flow only saves + emails it
   // (no throttled Office Scripts). Falls back to rowsJson if the fill fails.
@@ -140,14 +235,15 @@ async function _submitLabForm(planta, fecha, tests, sendToLab, btn) {
   const body = Object.assign(
     { fileName: p.fileName, building: p.building, collectionDate: p.collectionDate,
       rowsJson: JSON.stringify(p.rows), contentBase64: contentBase64, sendToLab: !!sendToLab },
-    submissionMeta('Generator', String(tests.map(t => t.sample).join(', ')), '', sendToLab)
+    submissionMeta('Generator', String(tests.map(t => t.sample).join(', ')), '', sendToLab),
+    _labMailFields(mail, labEmailInfoNormal(tests))
   );
   try {
     if (btn) btn.disabled = true;   // icon-only: dim while busy, keep the icon
-    toast(sendToLab ? 'Sending to lab…' : 'Filling lab form…', 'info');
+    toast(mail && mail.sendAt ? 'Scheduling…' : sendToLab ? 'Sending to lab…' : 'Filling lab form…', 'info');
     const res = await _spPost('labform', body);
     if (res && res.duplicate) { toast('This form was just submitted — it was not sent again', 'info'); return; }
-    toast(res && res.queued ? _labQueuedMsg(res, sendToLab) : (sendToLab ? 'Lab form sent to the laboratory' : 'Lab form filled and archived'), 'success');
+    toast(_labDoneMsg(res, sendToLab, 'lab form'), 'success');
     if (btn) btn.classList.add('done');   // turn the icon green
     if (typeof refreshSubmissions === 'function') refreshSubmissions();
   } catch (e) {
@@ -186,15 +282,22 @@ async function _submitRetestLabForm(retestId, sendToLab, opts) {
   const flag = (typeof getLabStatusFlag === 'function') ? getLabStatusFlag(rec) : '';
   if (!prior.length && flag) prior.push({ status: flag === 'sent' ? 'Sent to lab' : 'Generated', submittedAt: '' });
   if (!opts.skipConfirm && !_labRepeatOK(prior, sendToLab, kind + ' #' + rn + ' of sample ' + (rec.sample || rec.location))) return;
-  if (sendToLab && !opts.skipConfirm && !prior.some(s => /sent/i.test(s.status || '')) &&
-      !confirm('Send ' + kind + ' #' + rn + ' lab form for sample ' + (rec.sample || rec.location) + ' to the laboratory? This will email them.')) return;
+  let mail = opts.mail || null;
+  if (sendToLab && !mail) {
+    mail = await labSendDialog({ title: 'Send ' + kind.toLowerCase() + ' to laboratory',
+      info: '<strong>' + esc(kind + ' #' + rn) + '</strong> · Building ' + esc(p.building) + ' · sample ' + esc(String(rec.sample || rec.location)) +
+        ' · ' + _plural(p.rows.length, 'test', 'tests'),
+      subjectFor: pk => labEmailSubject(p, kind, rn, pk) });
+    if (!mail) return;
+  }
   let contentBase64 = '';
   try { contentBase64 = await buildLabFormB64(p.building, p.collectionDate, p.rows); }
   catch (e) { console.warn('[labform] retest client fill failed, sending rows only:', e); }
   const body = Object.assign(
     { fileName: p.fileName, building: p.building, collectionDate: p.collectionDate,
       rowsJson: JSON.stringify(p.rows), contentBase64: contentBase64, sendToLab: !!sendToLab },
-    submissionMeta('Retest', String(rec.sample), kind === 'Vector' ? 'V' + rn : rn, sendToLab)
+    submissionMeta('Retest', String(rec.sample), kind === 'Vector' ? 'V' + rn : rn, sendToLab),
+    _labMailFields(sendToLab ? mail : null, labEmailInfoRetest(rec))
   );
   // Show the in-flight spinner on the row (single sends; bulk runs silent).
   if (!opts.silent) {
@@ -211,13 +314,13 @@ async function _submitRetestLabForm(retestId, sendToLab, opts) {
     }
     // Mark sent/filled in the DURABLE store (survives Records pulls → no green
     // flicker). Only set AFTER the request completes = confirmed it fired.
-    if (typeof setLabStatusFlag === 'function') setLabStatusFlag(rec, sendToLab ? 'sent' : 'filled');
+    if (typeof setLabStatusFlag === 'function' && !(res && res.scheduled)) setLabStatusFlag(rec, sendToLab ? 'sent' : 'filled');
     if (typeof _retestSending !== 'undefined') _retestSending.delete(retestId);
     if (!opts.silent) {
       if (typeof loadRetests === 'function') loadRetests();
-      toast(res && res.queued ? _labQueuedMsg(res, sendToLab) : (sendToLab ? 'Retest form sent to the laboratory' : 'Retest form filled and archived'), 'success');
-      if (typeof refreshSubmissions === 'function') refreshSubmissions();
+      toast(_labDoneMsg(res, sendToLab, kind.toLowerCase() + ' form'), 'success');
     }
+    if (typeof refreshSubmissions === 'function') refreshSubmissions();
   } catch (e) {
     console.error('[labform] retest submit failed:', e);
     if (typeof _retestSending !== 'undefined') _retestSending.delete(retestId);

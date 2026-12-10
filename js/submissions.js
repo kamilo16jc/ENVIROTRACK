@@ -45,9 +45,16 @@ function loadSubmissions() {
 
   tbody.innerHTML = rows.map(r => {
     const st = r.status || '';
-    const isSent = st === 'Sent to lab' || st === 'Sent to lab (queued)';
-    // In line for the flow (forms go a minute apart) or given up after 5 tries.
-    const badge = /failed/i.test(st)
+    const isSent = st === 'Sent to lab' || st === 'Sent to lab (queued)' || st === 'Scheduled';
+    // Scheduled for later (click → cancel / change the time), in line for the flow
+    // (forms go a minute apart), cancelled, or given up after 5 tries.
+    const badge = st === 'Scheduled'
+      ? '<button type="button" class="badge badge-yellow" style="border:0;cursor:pointer;font:inherit" onclick="openLabSched(\'' + esc(r._id || '') + '\')" title="Click to cancel it or change the time">' +
+        '<svg class="ln ico-inline" width="11" height="11" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>' +
+        'Scheduled' + (r.sendAt ? ' · ' + esc(_fmtSendAt(Date.parse(r.sendAt))) : '') + '</button>'
+      : st === 'Cancelled'
+      ? '<span class="badge badge-gray" style="text-decoration:line-through">Cancelled</span>'
+      : /failed/i.test(st)
       ? '<span class="badge badge-red">' + esc(st) + '</span>'
       : /queued/i.test(st)
       ? '<span class="badge badge-yellow" title="Forms go to the laboratory one at a time, a minute apart. This one is waiting its turn.">In line' + (/sent/i.test(st) ? ' for the lab' : '') + '</span>'
@@ -81,6 +88,44 @@ function fmtSubDate(iso) {
   if (isNaN(d)) return esc(iso);
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) +
          ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+}
+
+// ── Scheduled forms: cancel, change the time, or send now ──
+let _labSchedId = '';
+function openLabSched(id) {
+  const r = getSubmissions().find(x => x._id === id);
+  if (!r || r.status !== 'Scheduled') { toast('This form is not scheduled anymore', 'info'); return; }
+  _labSchedId = id;
+  const at = r.sendAt ? new Date(r.sendAt) : new Date(Date.now() + 86400000);
+  document.getElementById('lsdInfo').innerHTML = '<strong>' + esc(r.fileName || '') + '</strong><br>' +
+    (r.sendAt ? 'Goes to the laboratory ' + esc(_fmtSendAt(at.getTime())) : '') +
+    (r.pickupDate ? '<br>Pickup ' + esc(_mdy(r.pickupDate)) : '') + (r.emailSubject ? '<br><span style="color:var(--gray-500)">' + esc(r.emailSubject) + '</span>' : '');
+  document.getElementById('lsdDate').value = todayLocal(at);
+  document.getElementById('lsdTime').value = String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0');
+  document.getElementById('labSchedModal').classList.add('open');
+}
+async function labSchedAction(action) {
+  const body = { subId: _labSchedId };
+  if (action === 'cancel') {
+    if (!confirm('Cancel this send? The form stays archived, but it will not be e-mailed to the laboratory.')) return;
+    body.action = 'cancel';
+  } else if (action === 'now') {
+    if (!confirm('Send this form to the laboratory now? This will email them.')) return;
+    body.action = 'reschedule'; body.sendAt = Date.now();
+  } else {
+    const t = new Date(document.getElementById('lsdDate').value + 'T' + (document.getElementById('lsdTime').value || '07:00'));
+    if (isNaN(t) || t.getTime() < Date.now() + 2 * 60000) { toast('Pick a time at least a few minutes from now', 'error'); return; }
+    body.action = 'reschedule'; body.sendAt = t.getTime();
+  }
+  try {
+    await _spPost('labSchedule', body);
+    document.getElementById('labSchedModal').classList.remove('open');
+    toast(action === 'cancel' ? 'Send cancelled' : action === 'now' ? 'It goes to the laboratory in about a minute' : 'New time: ' + _fmtSendAt(body.sendAt), 'success');
+    refreshSubmissions();
+  } catch (e) {
+    console.warn('[labSchedule]', e);
+    toast((e && e.message) || 'Could not change the scheduled send', 'error');
+  }
 }
 
 function setTxt(id, v) { const el = document.getElementById(id); if (el) el.textContent = v; }

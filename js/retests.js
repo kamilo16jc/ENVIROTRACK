@@ -161,6 +161,7 @@ function retestLabStatus(rt) {
     String(s.retestNum) === rn &&
     (!s.building || s.building === bldg) &&
     (s.collectionDate ? s.collectionDate === rt.fecha : single));  // date pins the round; legacy (no date) only if unambiguous
+  if (match && match.status === 'Scheduled') return 'scheduled';
   if (match && /sent/i.test(match.status)) return 'sent';
   if (match && match.status === 'Generated') return 'filled';
   return 'none';
@@ -267,7 +268,7 @@ function loadRetests() {
           ${_retestSending.has(rt.id)
             ? '<span style="display:inline-flex;align-items:center;gap:7px;font-size:11px;font-weight:600;color:var(--gray-500);padding:0 6px"><span class="rt-spin"></span>Sending…</span>'
             : `<button class="rt-btn ico${formDone ? ' done' : ''}" onclick="submitRetestLabForm(${rt.id},false)" title="${formDone ? 'Lab form ' + (lab === 'sent' ? 'sent' : 'filled') + ' — fill again' : 'Fill the lab form (no email)'}"><svg class="ln ico-inline" width="13" height="13" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg></button>
-          ${canSend?`<button class="rt-btn send ico ${lab==='sent'?'done':''}" onclick="submitRetestLabForm(${rt.id},true)" title="${lab==='sent'?'Sent to lab':'Send to lab'}"><svg class="ln ico-inline" width="13" height="13" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>`:''}
+          ${canSend?`<button class="rt-btn send ico ${lab==='sent'||lab==='scheduled'?'done':''}" onclick="submitRetestLabForm(${rt.id},true)" title="${lab==='sent'?'Sent to lab':lab==='scheduled'?'Scheduled for the lab (see Lab Submissions)':'Send to lab'}"><svg class="ln ico-inline" width="13" height="13" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>`:''}
           ${!isDone?`<button class="rt-btn accent ico" onclick="openFailModal(${rt.id})" title="Record the lab result"><svg class="ln ico-inline" width="13" height="13" viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/></svg></button>`:''}`}
         </div>
       </div>`;
@@ -440,20 +441,22 @@ function bulkMarkNegative() {
 // Send every pending, not-yet-sent retest form of a case to the lab at once.
 async function sendAllCaseForms(originalId) {
   const pend = GH().filter(r => r.originalId === originalId && r.retestNum &&
-    r.resultado === 'Pending' && retestLabStatus(r) !== 'sent');
+    r.resultado === 'Pending' && !['sent', 'scheduled'].includes(retestLabStatus(r)));
   if (!pend.length) { toast('No pending forms to send for this case', 'info'); return; }
   if (typeof _labBusy !== 'undefined' && _labBusy) { _labBusyMsg(); return; }
-  if (!confirm('Send ' + pend.length + ' retest form(s) for this case to the lab?')) return;
+  const mail = await labSendDialog({ title: 'Send ' + pend.length + ' retest form(s) to the laboratory',
+    info: 'Sample ' + esc(String(pend[0].sample || pend[0].location || '')) + ' · ' + pend.length + ' form(s), one e-mail each' });
+  if (!mail) return;
   let ok = 0;
   _labBusy = true;   // one send at a time: no second click / other form while this runs
   try {
     for (const r of pend) {
-      try { await submitRetestLabForm(r.id, true, { skipConfirm: true, silent: true, bulk: true }); ok++; }
+      try { await submitRetestLabForm(r.id, true, { skipConfirm: true, silent: true, bulk: true, mail }); ok++; }
       catch (e) { console.error('[sendAll] failed for', r.id, e); }
     }
   } finally { _labBusy = false; }
   loadRetests();
-  toast(ok + ' of ' + pend.length + ' form(s) sent to the lab', ok === pend.length ? 'success' : 'error');
+  toast(ok + ' of ' + pend.length + ' form(s) ' + (mail.sendAt ? 'scheduled for ' + _fmtSendAt(mail.sendAt) : 'sent to the lab'), ok === pend.length ? 'success' : 'error');
 }
 
 // ── Retest evidence photos (QR → phone capture → SharePoint) ─────

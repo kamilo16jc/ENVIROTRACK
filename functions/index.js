@@ -557,8 +557,38 @@ const safeFileName = (n) => {
   return s.length > 0 && s.length <= 180 && !/[\\/:*?"<>|\u0000-\u001f]/.test(s) && !s.includes("..");
 };
 
+// The e-mail that carries a lab form (labemail.js). Signatures, phone numbers and
+// plant addresses live in Firestore private/labEmail (not in this public repo).
+const { buildLabEmail } = require("./labemail");
+let _labEmailCfg = { at: 0, cfg: {} };
+async function labEmailCfg() {
+  if (Date.now() - _labEmailCfg.at < 5 * 60000) return _labEmailCfg.cfg;
+  let c = {};
+  try {
+    const d = await db().collection("private").doc("labEmail").get();
+    c = d.exists ? d.data() : {};
+    if (c && typeof c.json === "string") c = JSON.parse(c.json);
+  } catch (e) { console.warn("[labEmail] config", e.message); c = {}; }
+  _labEmailCfg = { at: Date.now(), cfg: c || {} };
+  return _labEmailCfg.cfg;
+}
+// Right before a form that goes to the lab reaches the flow: subject + body of the
+// e-mail, as one JSON text the flow saves next to the form ("<file>.xlsx.json").
+// If anything fails the form still goes — the lab flow then sends its old e-mail.
+async function withLabEmail(op, body) {
+  if (op !== "labform" || !body || !body.sendToLab) return body;
+  try {
+    const m = buildLabEmail(body, await labEmailCfg(), new Date());
+    return Object.assign({}, body, { emailSubject: m.subject, emailJson: JSON.stringify({ subject: m.subject, html: m.html }) });
+  } catch (e) {
+    console.error("[labEmail] build failed", e);
+    return body;
+  }
+}
+const isoDay = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? String(v) : "";
+
 // Lab forms reach the flow one at a time, a minute apart (see labqueue.js).
-const labQueue = require("./labqueue")({ db, FieldValue, REGION, flowUrl: (op) => process.env[FLOW_ENV[op]] });
+const labQueue = require("./labqueue")({ db, FieldValue, REGION, flowUrl: (op) => process.env[FLOW_ENV[op]], prepare: withLabEmail });
 exports.labQueueRun = labQueue.labQueueRun;
 
 exports.spProxy = onCall({ region: REGION, cors: true }, async (request) => {
@@ -585,6 +615,29 @@ exports.spProxy = onCall({ region: REGION, cors: true }, async (request) => {
     const rid = String(body.retestId || "");
     if (!rid) throw new HttpsError("invalid-argument", "Missing retestId");
     return { token: signPhotoToken(rid) };
+  }
+  // labSchedule: cancel a scheduled lab form, change its time, or send it now.
+  // Only the person who scheduled it or an administrator.
+  if (op === "labSchedule") {
+    const job = await labQueue.scheduledOf(str(body.subId, 60));
+    if (!job) throw new HttpsError("failed-precondition", "This form is not scheduled anymore (it may have been sent already).");
+    if (job.by !== email && role !== "Administrator") throw new HttpsError("permission-denied", "Only the person who scheduled it or an administrator.");
+    const sub = job.subId ? db().collection("submissions").doc(job.subId) : null;
+    if (body.action === "cancel") {
+      await job.ref.update({ status: "cancelled", cancelledAt: Date.now(), cancelledBy: email, payload: FieldValue.delete() });
+      if (job.lockId) await db().collection("opLocks").doc(job.lockId).delete().catch(() => {});
+      if (sub) await sub.update({ status: "Cancelled", sendAt: FieldValue.delete() }).catch(() => {});
+      return { cancelled: true };
+    }
+    if (body.action === "reschedule") {
+      const at = Number(body.sendAt) || 0, now = Date.now();
+      if (at > now + 31 * 86400000) throw new HttpsError("invalid-argument", "Pick a time within the next 30 days.");
+      const when = Math.max(now, at);
+      await job.ref.update({ nextTry: when, sendAt: when });
+      if (sub) await sub.update({ sendAt: new Date(when).toISOString() }).catch(() => {});
+      return { sendAt: when };
+    }
+    throw new HttpsError("invalid-argument", "Unknown action.");
   }
   const envKey = FLOW_ENV[op];
   if (!envKey) {
@@ -635,6 +688,18 @@ exports.spProxy = onCall({ region: REGION, cors: true }, async (request) => {
     body.submittedByName = str(request.auth.token.name || body.submittedByName || email.split("@")[0], 120);
     body.submittedAt = new Date().toISOString();
     body.status = body.sendToLab ? "Sent to lab" : "Generated";
+    // The e-mail: subject typed in the app, pickup day, and a few details for the body.
+    body.emailSubject = str(body.emailSubject, 250).trim();
+    body.pickupDate = isoDay(body.pickupDate);
+    const ei = (body.emailInfo && typeof body.emailInfo === "object") ? body.emailInfo : {};
+    body.emailInfo = { collectedTime: /^\d{1,2}:\d{2}$/.test(String(ei.collectedTime || "")) ? String(ei.collectedTime) : "",
+      collectedBy: str(ei.collectedBy, 80), originalDate: isoDay(ei.originalDate), originalResult: str(ei.originalResult, 160) };
+    // Scheduled send: only forms that go to the lab, up to 30 days ahead.
+    let sendAt = Number(body.sendAt) || 0;
+    delete body.sendAt;
+    if (sendAt && (!body.sendToLab || sendAt <= Date.now() + 60000)) sendAt = 0;
+    if (sendAt > Date.now() + 31 * 86400000) throw new HttpsError("invalid-argument", "Pick a time within the next 30 days.");
+    if (sendAt) body.status = "Scheduled";
     const key = crypto.createHash("sha256")
       .update([body.fileName, !!body.sendToLab, body.building, body.collectionDate, body.rowsJson].join("|")).digest("hex");
     lockRef = db().collection("opLocks").doc("labform_" + key);
@@ -651,10 +716,13 @@ exports.spProxy = onCall({ region: REGION, cors: true }, async (request) => {
       retestNum: str(body.retestNum, 20), status: body.status, fileName: str(body.fileName),
       collectionDate: str(body.collectionDate, 20), submittedByEmail: email, submittedByName: body.submittedByName,
       submittedAt: body.submittedAt, _by: email, _at: FieldValue.serverTimestamp(), _src: "server",
+      pickupDate: body.pickupDate, emailSubject: body.emailSubject,
+      ...(sendAt ? { sendAt: new Date(sendAt).toISOString() } : {}),
     });
     // Another form left less than a minute ago (or some are waiting): this one waits its turn.
     const turn = await labQueue.sendNowOrQueue({ op, payload: JSON.stringify(body), fileName: str(body.fileName),
-      subId: subRef.id, lockId: lockRef.id, by: email, sendToLab: !!body.sendToLab });
+      subId: subRef.id, lockId: lockRef.id, by: email, sendToLab: !!body.sendToLab }, sendAt);
+    if (turn.scheduled) return { scheduled: true, sendAt: turn.sendAt, subId: subRef.id };
     if (!turn.now) {
       await subRef.update({ status: body.sendToLab ? "Sent to lab (queued)" : "Generated (queued)" });
       return { queued: true, position: turn.position, waitSec: turn.waitSec };
@@ -670,7 +738,7 @@ exports.spProxy = onCall({ region: REGION, cors: true }, async (request) => {
     res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(await withLabEmail(op, body)),
     });
   } catch (e) {
     await undo();

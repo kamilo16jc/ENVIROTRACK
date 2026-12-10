@@ -83,7 +83,7 @@ Object.assign(STORE_MAP, {
   },
   cap_submissions: {
     cols: ['submissions'], primary: true,
-    fromDocs: c => _vals(c.submissions).sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)))
+    fromDocs: c => Object.entries(c.submissions || {}).map(([k, d]) => Object.assign({}, d, { _id: k })).sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)))
   },
   cap_masterpoints: {
     cols: ['masterPoints'], primary: true,

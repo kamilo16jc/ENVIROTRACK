@@ -659,7 +659,7 @@
             </select>
             <select id="subStatus" style="min-width:120px">
               <option value="">All statuses</option>
-              <option value="Sent to lab">Sent to lab</option><option value="Generated">Generated only</option>
+              <option value="Sent to lab">Sent to lab</option><option value="Scheduled">Scheduled</option><option value="Generated">Generated only</option><option value="Cancelled">Cancelled</option>
             </select>
             <button type="button" class="btn btn-primary filter-search" onclick="loadSubmissions()" title="Search" aria-label="Search"><svg class="ln" width="16" height="16" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg></button>
             <button class="btn btn-outline btn-sm" style="margin-left:auto" onclick="refreshSubmissions()"><svg class="ln ico-inline" width="14" height="14" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>Refresh</button>
@@ -1080,6 +1080,49 @@
       <button class="btn btn-outline" onclick="closeCollTime()">Cancel</button>
       <button class="btn btn-primary" onclick="saveCollTime()">Save</button>
     </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="labSendModal">
+  <div class="modal" style="width:480px">
+    <h3><svg class="ln ico-inline" width="15" height="15" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg><span id="lsTitle">Send to laboratory</span></h3>
+    <div id="lsInfo" class="lr-info"></div>
+    <div id="lsSubjectWrap">
+      <label class="modal-label" for="lsSubject">Email subject</label>
+      <input type="text" id="lsSubject" class="vec-input" style="width:100%;margin-bottom:12px" maxlength="250">
+    </div>
+    <p id="lsMultiNote" class="vec-help" style="display:none">Each form gets its own subject (retest, building, sample and pickup date).</p>
+    <div style="display:flex;gap:12px;margin-bottom:12px">
+      <div style="flex:1"><label class="modal-label" for="lsPickup">Pickup date</label><input type="date" id="lsPickup" class="vec-input" style="width:100%"></div>
+      <div style="flex:1"><label class="modal-label" for="lsWhen">Send</label>
+        <select id="lsWhen" class="vec-input" style="width:100%"><option value="now">Now</option><option value="later">Schedule…</option></select></div>
+    </div>
+    <div id="lsLaterWrap" style="display:none;gap:12px;margin-bottom:6px">
+      <div style="flex:1"><label class="modal-label" for="lsDate">Send on</label><input type="date" id="lsDate" class="vec-input" style="width:100%"></div>
+      <div style="flex:1"><label class="modal-label" for="lsTime">At</label><input type="time" id="lsTime" class="vec-input" style="width:100%" value="07:00"></div>
+    </div>
+    <p id="lsLaterNote" class="vec-help" style="display:none">The server sends it at that time, even with this computer off. You can cancel it or change the time in Lab Submissions.</p>
+    <div class="modal-actions">
+      <button class="btn btn-outline" id="lsCancel">Cancel</button>
+      <button class="btn btn-primary" id="lsOk">Send</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="labSchedModal">
+  <div class="modal" style="width:400px">
+    <h3><svg class="ln ico-inline" width="15" height="15" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>Scheduled lab form</h3>
+    <div id="lsdInfo" class="lr-info"></div>
+    <div style="display:flex;gap:12px;margin-bottom:6px">
+      <div style="flex:1"><label class="modal-label" for="lsdDate">Send on</label><input type="date" id="lsdDate" class="vec-input" style="width:100%"></div>
+      <div style="flex:1"><label class="modal-label" for="lsdTime">At</label><input type="time" id="lsdTime" class="vec-input" style="width:100%"></div>
+    </div>
+    <div class="modal-actions" style="flex-wrap:wrap">
+      <button class="btn btn-outline" style="color:var(--red);margin-right:auto" onclick="labSchedAction('cancel')">Cancel the send</button>
+      <button class="btn btn-outline" onclick="labSchedAction('now')">Send now</button>
+      <button class="btn btn-primary" onclick="labSchedAction('reschedule')">Change time</button>
+    </div>
+    <div style="text-align:right;margin-top:8px"><button class="btn btn-outline btn-sm" onclick="document.getElementById('labSchedModal').classList.remove('open')">Close</button></div>
   </div>
 </div>
 
