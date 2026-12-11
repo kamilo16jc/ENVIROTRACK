@@ -73,6 +73,45 @@ async function swabFormTemplate(planta) {
   return null;
 }
 
+// Download right on the click: a download that comes seconds after the click
+// (form read from the database + images loaded) is treated by Chrome as an
+// "automatic download" and can be blocked silently. So, as soon as the tests
+// are generated, the building's form and its images are loaded ahead.
+const _swabImgs = {};        // logo / signatures of the forms, loaded once
+const _swabTplReady = {};    // building → form already loaded
+function preloadSwabForm(planta) {
+  if (!planta) return;
+  swabFormTemplate(planta).then(tpl => {
+    if (!tpl) return;
+    _swabTplReady[planta] = tpl;
+    return swabFormDoc(tpl, planta, todayLocal(), '', '', '', []);   // warms the image cache
+  }).catch(e => console.warn('[pdf] preload swab form', e));
+}
+
+// "Download again": the exported PDF stays in memory; a click on the button
+// downloads it right inside the click, which the browser never blocks.
+let LAST_SWAB_PDF = null;    // { name, blob }
+function _swabExported(doc, pdfName) {
+  doc.save(pdfName + '.pdf');
+  try { LAST_SWAB_PDF = { name: pdfName + '.pdf', blob: doc.output('blob') }; } catch (e) { LAST_SWAB_PDF = null; }
+  const n = document.getElementById('genPdfAgain'), t = document.getElementById('genPdfAgainTxt');
+  if (n && LAST_SWAB_PDF) { if (t) t.textContent = pdfName + '.pdf exported. Not in your Downloads?'; n.style.display = 'flex'; }
+  syncSafe(() => savePdfToSharePoint(pdfName, doc), 'save generator pdf');
+  toast('✅ PDF exported','success');
+  document.getElementById('btnPDF')?.classList.add('done');
+}
+function downloadSwabAgain() {
+  if (!LAST_SWAB_PDF) return;
+  const url = URL.createObjectURL(LAST_SWAB_PDF.blob);
+  const a = document.createElement('a'); a.href = url; a.download = LAST_SWAB_PDF.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+function hideSwabAgain() {
+  LAST_SWAB_PDF = null;
+  const n = document.getElementById('genPdfAgain'); if (n) n.style.display = 'none';
+}
+
 // The Sample Collection Form: the building's template + the week's tests (X on the tested pathogens).
 function swabFormDoc(tpl, planta, fecha, by, prodStart, collTime, tests) {
   const meta = tpl.sampleData || {};
@@ -83,6 +122,9 @@ function swabFormDoc(tpl, planta, fecha, by, prodStart, collTime, tests) {
     collectedBy: by, prodStart: prodStart || '', collTime: collTime || '',
     tests: tests.map(t => ({ sample: String(t.sample), zone: String(t.zone), area: t.area || '', line: String(t.line || 'N/A'), location: t.location || '',
       ecoli: t.ecoli ? 'X' : '', listeria: t.listeria ? 'X' : '', salmonella: t.salmonella ? 'X' : '', saureus: t.saureus ? 'X' : '' }))
+  }, { images: _swabImgs }).then(doc => {
+    Object.keys(_swabImgs).forEach(k => { if (_swabImgs[k] && _swabImgs[k].error) delete _swabImgs[k]; });   // a failed image is tried again next time
+    return doc;
   });
 }
 
@@ -92,17 +134,13 @@ async function exportPDF() {
   const fecha  = document.getElementById('genDate').value;
   const by     = document.getElementById('genCollectedBy').value;
   const sqf    = SQF_NUMS[planta]||'2.4.H';
-  const tpl = await swabFormTemplate(planta);
+  const tpl = _swabTplReady[planta] || await swabFormTemplate(planta);   // already loaded when the tests were generated
   if (!tpl && SWAB_FORM_PLANTS.includes(planta)) { toast('Could not load the ' + planta + ' form — check the connection and try again', 'error'); return; }
   if (tpl) {
     try {
       const doc = await swabFormDoc(tpl, planta, fecha, by, (document.getElementById('genProdStart') || {}).value, (document.getElementById('genCollTime') || {}).value, TESTS);
       if (doc.templateWarnings && doc.templateWarnings.length) console.warn('[pdf] template', doc.templateWarnings);
-      const pdfName = namePdfGenerator(planta, fecha);
-      doc.save(pdfName + '.pdf');
-      syncSafe(() => savePdfToSharePoint(pdfName, doc), 'save generator pdf');
-      toast('✅ PDF exported','success');
-      document.getElementById('btnPDF')?.classList.add('done');
+      _swabExported(doc, namePdfGenerator(planta, fecha));
       return;
     } catch (e) { console.warn('[pdf] template render failed', e); toast('Could not create the PDF — try again', 'error'); return; }
   }

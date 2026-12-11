@@ -4,6 +4,9 @@
 async function generateTests() {
   const planta   = document.getElementById('genPlant').value;
   if(!planta) { toast('Select a plant','error'); return; }
+  // Generating again throws away the tests on screen: never silently when unsaved.
+  if (_genUnsaved && TESTS.length && _genPlantShown === planta &&
+      !confirm('The tests on screen are not saved. Discard them and generate new ones?')) return;
   // SOP 2.4.H: the sampling times come first (production start + collection).
   if (!timesReady()) { requireTimes(); return; }
   const _gap = collGapMinutes(document.getElementById('genProdStart').value, document.getElementById('genCollTime').value);
@@ -11,10 +14,12 @@ async function generateTests() {
 
   // Drop any previously shown tests IMMEDIATELY (so a different building's tests
   // can't be saved by mistake) and show the loading bar until the new data is ready.
-  TESTS = []; OVRS = []; RTITEMS = [];
+  TESTS = []; OVRS = []; RTITEMS = []; setGenUnsaved(false); _genPlantShown = '';
   document.getElementById('genTableBody').innerHTML = '';
   document.getElementById('genTableCard').style.display = 'none';
   ['btnPDF','btnSave','btnLabFill','btnLabSend','btnMap'].forEach(id => { const b=document.getElementById(id); if(b) b.disabled=true; });
+  if (typeof hideSwabAgain === 'function') hideSwabAgain();
+  if (typeof preloadSwabForm === 'function') preloadSwabForm(planta);   // so "Export PDF" downloads right on the click
   genShowLoading(planta);
   try {
 
@@ -205,6 +210,7 @@ async function generateTests() {
     const b = document.getElementById(id); if (b) { b.disabled = false; b.classList.remove('done'); }
   });
   setGenUnsaved(true);   // these tests are not in the history until saved
+  _genPlantShown = planta;
 
   const lbl = {'1945':'1945','1935':'1935','1931E':'1931 East','1931W':'1931 West'}[planta]||planta;
   document.getElementById('genTableTitle').textContent = 'Generated Tests — Plant '+lbl+
@@ -231,14 +237,28 @@ function genShowLoading(planta) {
 }
 function genHideLoading() { const el = document.getElementById('genLoading'); if (el) el.style.display = 'none'; }
 function clearGenView() {
-  TESTS = []; OVRS = []; RTITEMS = [];
+  TESTS = []; OVRS = []; RTITEMS = []; setGenUnsaved(false); _genPlantShown = '';
+  if (typeof hideSwabAgain === 'function') hideSwabAgain();
   const b = document.getElementById('genTableBody'); if (b) b.innerHTML = '';
   const c = document.getElementById('genTableCard'); if (c) c.style.display = 'none';
   ['btnPDF','btnSave','btnLabFill','btnLabSend','btnMap'].forEach(id => { const x=document.getElementById(id); if(x) x.disabled=true; });
   genHideLoading();
 }
 // Changing the building drops the stale tests and auto-loads the new one.
+// Unsaved tests on screen → the building goes back and the user decides first
+// (Dec 11: a building's tests were lost by switching to the next one).
 function onPlantChange() {
+  const sel = document.getElementById('genPlant');
+  if (_genUnsaved && TESTS.length && _genPlantShown && sel.value !== _genPlantShown) {
+    const next = sel.value;
+    sel.value = _genPlantShown;
+    _genPendingNav = { plant: next };
+    showUnsavedModal('The ' + _genPlantShown + ' tests are <strong>not saved</strong> to the history. Save them before switching to ' + (next || 'another building') + '?', 'Switch without saving');
+    return;
+  }
+  _applyPlantChange();
+}
+function _applyPlantChange() {
   if (document.getElementById('genPlant').value) generateTests();
   else clearGenView();
 }

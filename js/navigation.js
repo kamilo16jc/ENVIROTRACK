@@ -7,7 +7,7 @@ function showPage(p) {
   const curId = curEl ? curEl.id.replace('page-', '') : '';
   if (curId === 'generator' && p !== 'generator' && _genUnsaved && TESTS.length) {
     _genPendingNav = p;
-    const m = document.getElementById('unsavedModal'); if (m) m.style.display = 'flex';
+    showUnsavedModal();
     return;   // hold navigation until the user decides
   }
 
@@ -60,6 +60,13 @@ function showPage(p) {
 }
 
 // Resolve the "unsaved tests" prompt: save & go, leave without saving, or stay.
+// msg/leaveLbl: building change uses its own wording; default = leaving the page.
+function showUnsavedModal(msg, leaveLbl) {
+  const t = document.getElementById('unsavedMsg'), l = document.getElementById('unsavedLeave');
+  if (t) t.innerHTML = msg || 'You generated tests that have <strong>not been saved</strong> to the history. Do you want to save them before leaving?';
+  if (l) l.textContent = leaveLbl || 'Leave without saving';
+  const m = document.getElementById('unsavedModal'); if (m) m.style.display = 'flex';
+}
 function unsavedResolve(action) {
   const m = document.getElementById('unsavedModal'); if (m) m.style.display = 'none';
   const target = _genPendingNav; _genPendingNav = null;
@@ -69,7 +76,10 @@ function unsavedResolve(action) {
   } else if (action === 'leave') {
     setGenUnsaved(false);                                // user chose to discard the reminder
   }
-  if (target) showPage(target);
+  if (target && typeof target === 'object') {            // building change
+    document.getElementById('genPlant').value = target.plant;
+    _applyPlantChange();
+  } else if (target) showPage(target);
 }
 
 // Last-resort net: warn before closing/reloading the tab with unsaved tests.

@@ -384,16 +384,21 @@
           <span>These tests are not saved yet.</span>
           <button class="notice-act" onclick="saveWeek()">Save now</button>
         </div>
+        <div id="genPdfAgain" class="notice" style="display:none;margin-bottom:16px;color:var(--gray-600)">
+          <svg class="ln" width="16" height="16" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span id="genPdfAgainTxt">PDF exported. Not in your Downloads?</span>
+          <button class="notice-act" onclick="downloadSwabAgain()">Download again</button>
+        </div>
         <div id="unsavedModal" style="display:none;position:fixed;inset:0;z-index:9998;background:rgba(11,31,69,.45);align-items:center;justify-content:center">
           <div style="background:#fff;border-radius:16px;max-width:420px;width:90%;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,.3)">
             <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
               <svg class="ln" width="22" height="22" viewBox="0 0 24 24" style="color:#f59e0b;flex:none"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
               <h3 style="margin:0;font-size:17px;color:var(--gray-900)">Unsaved tests</h3>
             </div>
-            <p style="margin:0 0 20px;font-size:14px;color:var(--gray-600);line-height:1.5">You generated tests that have <strong>not been saved</strong> to the history. Do you want to save them before leaving?</p>
+            <p id="unsavedMsg" style="margin:0 0 20px;font-size:14px;color:var(--gray-600);line-height:1.5">You generated tests that have <strong>not been saved</strong> to the history. Do you want to save them before leaving?</p>
             <div style="display:flex;flex-direction:column;gap:9px">
               <button class="btn btn-primary" onclick="unsavedResolve('save')" style="justify-content:center;padding:12px">Save and continue</button>
-              <button class="btn btn-outline" onclick="unsavedResolve('leave')" style="justify-content:center;padding:12px;color:var(--red)">Leave without saving</button>
+              <button id="unsavedLeave" class="btn btn-outline" onclick="unsavedResolve('leave')" style="justify-content:center;padding:12px;color:var(--red)">Leave without saving</button>
               <button onclick="unsavedResolve('cancel')" style="background:none;color:var(--gray-500);border:none;padding:8px;font-size:13px;font-weight:600;cursor:pointer;font-family:var(--font)">Cancel</button>
             </div>
           </div>

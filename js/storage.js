@@ -12,6 +12,7 @@ let FAILID  = null;
 let FAILRES = null;
 let OKID    = null;
 let _genUnsaved   = false;  // tests generated but not yet saved to history
+let _genPlantShown = '';  // building whose tests are on screen
 let _genPendingNav = null;  // page the user tried to navigate to while unsaved
 
 // ═══════════════════════════════════════════════
