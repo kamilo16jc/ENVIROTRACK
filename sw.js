@@ -1,7 +1,7 @@
 // ═══════════════════════════════════════════════
 // SERVICE WORKER — EnviroTrack PWA
 // ═══════════════════════════════════════════════
-const CACHE_NAME = 'envirotrack-v144';
+const CACHE_NAME = 'envirotrack-v145';
 
 // Relative paths → work under any deploy sub-path (e.g. /ENVIROTRACK/).
 const ASSETS = [
@@ -83,23 +83,30 @@ self.addEventListener('activate', evt => {
   evt.waitUntil(
     caches.keys().then(keys =>
       Promise.all(
-        keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))
+        keys.filter(k => k.startsWith('envirotrack-') && k !== CACHE_NAME).map(k => caches.delete(k))   // only OUR old caches — SAFETY's live on this site too
       )
     ).then(() => self.clients.claim())
   );
 });
 
-// Fetch — serve from cache, fallback to network
+// Fetch — serve from cache, fallback to network.
+// ONLY this app's own cache: SAFETY lives on the same site (kamilo16jc.github.io)
+// and shares the browser's cache storage. A global caches.match() handed this app
+// SAFETY's copy of jsPDF — an "opaque" copy (loaded without CORS) that the browser
+// refuses for this app's script (crossorigin + integrity) → jsPDF never loaded and
+// no PDF could be made until a hard reload (Dec 2026). Opaque copies are never
+// served nor stored here.
 self.addEventListener('fetch', evt => {
+  if (evt.request.method !== 'GET') return;
   evt.respondWith(
-    caches.match(evt.request).then(cached => {
-      if (cached) return cached;
+    caches.open(CACHE_NAME).then(cache => cache.match(evt.request)).then(cached => {
+      if (cached && cached.type !== 'opaque') return cached;
       return fetch(evt.request).then(response => {
-        // Cache only GETs of this app's own files and the pinned CDN libraries —
+        // Cache only this app's own files and the pinned CDN libraries —
         // never Firestore / Functions / Microsoft responses (data stays off the device cache).
         const u = new URL(evt.request.url);
-        const cacheable = evt.request.method === 'GET' && (u.origin === self.location.origin || u.hostname === 'cdnjs.cloudflare.com' || u.hostname === 'www.gstatic.com');
-        if (cacheable && response && response.status === 200) {
+        const cacheable = u.origin === self.location.origin || u.hostname === 'cdnjs.cloudflare.com' || u.hostname === 'www.gstatic.com';
+        if (cacheable && response && response.status === 200 && response.type !== 'opaque') {
           const clone = response.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(evt.request, clone));
         }
@@ -107,7 +114,7 @@ self.addEventListener('fetch', evt => {
       }).catch(() => {
         // Offline fallback
         if (evt.request.destination === 'document') {
-          return caches.match('./index.html');
+          return caches.open(CACHE_NAME).then(cache => cache.match('./index.html'));
         }
       });
     })
